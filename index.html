@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>dezi-generated-app</title>
+    
+    <!-- Bridge Script - Add this in the head section -->
+   <script>
+(() => {
+  // Do not run if not inside an iframe.
+  if (window.self === window.top) {
+    return;
+  }
+
+  let TARGET_ORIGIN = '*'; // Default to wildcard until we get the real origin
+  let IS_INITIALIZED = false;
+
+  // Safely stringify data for postMessage.
+  const safeSerialize = (v) => {
+    try {
+      if (v instanceof Error) return { message: v.message, stack: v.stack };
+      return JSON.parse(JSON.stringify(v));
+    } catch {
+      return String(v);
+    }
+  };
+
+  // The function that sends messages to the parent window.
+  const sendMessageToParent = (type, payload = {}) => {
+    try {
+      window.parent.postMessage({ source: 'dc_bridge', type, payload }, TARGET_ORIGIN);
+    } catch (error) {
+      console.error('[DC Bridge] FATAL: Could not send message to parent.', { type, error });
+    }
+  };
+
+  // --- IMMEDIATE ERROR LISTENERS (set up right away) ---
+  
+  // 1. Console patching - do this immediately
+  const originalConsole = {};
+  ['log', 'info', 'warn', 'error', 'debug'].forEach(level => {
+    originalConsole[level] = console[level];
+    console[level] = function(...args) {
+      // Always send to parent, even before initialization
+      sendMessageToParent('console', { 
+        level, 
+        args: args.map(safeSerialize),
+        timestamp: Date.now()
+      });
+      // Also call original
+      if (typeof originalConsole[level] === 'function') {
+        originalConsole[level].apply(this, args);
+      }
+    };
+  });
+
+  // 2. Runtime error listeners - set up immediately
+  window.addEventListener('error', (e) => {
+    console.log('[DC Bridge] Caught runtime error:', e.message);
+    sendMessageToParent('runtime_error', {
+      message: e.message,
+      stack: e.error ? e.error.stack : null,
+      filename: e.filename,
+      lineno: e.lineno,
+      colno: e.colno,
+      timestamp: Date.now()
+    });
+  });
+
+  // 3. Unhandled promise rejections - set up immediately
+  window.addEventListener('unhandledrejection', (e) => {
+    console.log('[DC Bridge] Caught unhandled rejection:', e.reason);
+    const reason = e.reason || {};
+    sendMessageToParent('runtime_error', {
+      message: reason.message || String(e.reason),
+      stack: reason.stack,
+      timestamp: Date.now()
+    });
+  });
+
+  // --- INITIALIZATION HANDLER ---
+
+  window.addEventListener('message', (ev) => {
+    const data = ev.data || {};
+    if (data.source !== 'dc_host' || data.type !== 'init') {
+      return;
+    }
+
+    // Initialize with the origin provided by the parent.
+    TARGET_ORIGIN = data.payload?.parentOrigin || '*';
+    IS_INITIALIZED = true;
+    
+    console.log(`[DC Bridge] Initialized by parent. Target origin set to: ${TARGET_ORIGIN}`);
+    
+    // Announce that the iframe is ready.
+    sendMessageToParent('ready', {
+      url: location.href,
+      title: document.title,
+    });
+
+  }, { once: true }); // This listener runs only once to initialize the bridge.
+
+  // Handle DOM snapshot requests
+  window.addEventListener('message', (ev) => {
+    const data = ev.data || {};
+    if (data.source === 'dc_host' && data.type === 'get_dom_snapshot') {
+      sendMessageToParent('dom_snapshot', { 
+        body: document.body?.innerHTML || '' 
+      });
+    }
+  });
+
+  // Log that bridge is loaded
+  console.log('[DC Bridge] Bridge script loaded and ready');
+
+})();
+</script>
+
+</head>
+<body>
+    <div id="root"></div>
+    <script type="module" src="./src/main.tsx"></script>
+</body>
+</html>
